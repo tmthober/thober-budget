@@ -9,6 +9,7 @@ import { IconChevronLeft } from './icons'
 import { monthKeyFromDateString } from '../lib/budget'
 import { checkOverspend } from '../lib/overspend'
 import { useToast } from '../lib/ToastContext'
+import { addMonthsToDateString } from '../lib/installments'
 
 export default function EditTransactionForm({ transaction, onBack, onSaved, onDeleted }) {
   const showToast = useToast()
@@ -26,6 +27,10 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
   const [deleting, setDeleting] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [overspendInfo, setOverspendInfo] = useState(null)
+  // Parcelas: 'this' (só esta), 'following' (esta e as próximas) ou 'all' (todas).
+  const isInstallment = transaction.installment_total > 1 && !!transaction.installment_group_id
+  const [scope, setScope] = useState('this')
+  const [siblings, setSiblings] = useState(null) // null = carregando/indisponível
 
   useEffect(() => {
     async function load() {
@@ -43,6 +48,26 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
     }
     load()
   }, [])
+
+  // Busca as outras parcelas da mesma compra (para contar e para editar em grupo).
+  useEffect(() => {
+    if (!isInstallment) return
+    async function loadSiblings() {
+      const { data, error: sibError } = await supabase
+        .from('transactions')
+        .select('*')
+        .eq('installment_group_id', transaction.installment_group_id)
+        .order('installment_number')
+      setSiblings(sibError ? null : data ?? [])
+    }
+    loadSiblings()
+  }, [isInstallment, transaction.installment_group_id])
+
+  const targetsFor = (sc) => {
+    if (!siblings || sc === 'this') return [transaction]
+    return siblings.filter((t) => sc === 'all' || t.installment_number >= transaction.installment_number)
+  }
+  const scopeTargets = targetsFor(scope)
 
   const kind = transaction.kind ?? 'expense'
   const author = members.find((m) => m.user_id === transaction.created_by)
@@ -68,16 +93,51 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
       return
     }
     setSaving(true)
-    const { error: updateError } = await supabase
-      .from('transactions')
-      .update({
-        category_id: needsCategory ? categoryId : null,
-        amount: centsToAmount(amountCents),
-        date,
-        note: note || null,
-        ...(accountId ? { account_id: accountId } : {}),
-      })
-      .eq('id', transaction.id)
+    let updateError = null
+    if (isInstallment && scope !== 'this') {
+      // Em grupo, só vai o que o usuário de fato mudou (assim o centavo de
+      // arredondamento da 1ª parcela não é sobrescrito sem querer).
+      const patch = {}
+      const newCategory = needsCategory ? categoryId : null
+      if (newCategory !== (transaction.category_id ?? null)) patch.category_id = newCategory
+      if (amountCents !== amountToCents(Math.abs(transaction.amount))) patch.amount = centsToAmount(amountCents)
+      if ((note || null) !== (transaction.note ?? null)) patch.note = note || null
+      if (accountId && accountId !== transaction.account_id) patch.account_id = accountId
+      const dateChanged = date !== transaction.date
+      if (Object.keys(patch).length === 0 && !dateChanged) {
+        setSaving(false)
+        setError('Nada foi alterado.')
+        return
+      }
+      const results = await Promise.all(
+        scopeTargets.map((t) => {
+          const rowPatch = { ...patch }
+          if (dateChanged) {
+            // Cada parcela mantém a distância em meses em relação a esta.
+            rowPatch.date = addMonthsToDateString(date, t.installment_number - transaction.installment_number)
+          }
+          return supabase.from('transactions').update(rowPatch).eq('id', t.id)
+        })
+      )
+      updateError = results.find((r) => r.error)?.error ?? null
+      if (updateError) {
+        setSaving(false)
+        setError('Algumas parcelas podem não ter sido alteradas. Confira em Transações e tente de novo.')
+        return
+      }
+    } else {
+      const res = await supabase
+        .from('transactions')
+        .update({
+          category_id: needsCategory ? categoryId : null,
+          amount: centsToAmount(amountCents),
+          date,
+          note: note || null,
+          ...(accountId ? { account_id: accountId } : {}),
+        })
+        .eq('id', transaction.id)
+      updateError = res.error
+    }
     setSaving(false)
     if (updateError) {
       setError('Não foi possível salvar. Tente novamente.')
@@ -103,16 +163,17 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
 
   async function handleDelete() {
     setDeleting(true)
+    const ids = scopeTargets.map((t) => t.id)
     const { error: deleteError } = await supabase
       .from('transactions')
       .delete()
-      .eq('id', transaction.id)
+      .in('id', ids)
     setDeleting(false)
     if (deleteError) {
       setError('Não foi possível excluir. Tente novamente.')
       return
     }
-    showToast('Lançamento excluído')
+    showToast(ids.length > 1 ? `${ids.length} parcelas excluídas` : 'Lançamento excluído')
     onDeleted()
   }
 
@@ -153,11 +214,39 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
       )}
 
       <form className="form-screen" onSubmit={handleSubmit}>
-        {transaction.installment_total > 1 && (
-          <p className="category-status neutral">
-            Parcela <strong>{transaction.installment_number}/{transaction.installment_total}</strong> de uma
-            compra parcelada. Alterações aqui valem só para esta parcela.
-          </p>
+        {isInstallment && (
+          <div className="scope-box">
+            <p>
+              Parcela <strong>{transaction.installment_number}/{transaction.installment_total}</strong> de uma
+              compra parcelada. Aplicar a:
+            </p>
+            <div className="scope-options">
+              <label>
+                <input type="radio" name="scope" checked={scope === 'this'} onChange={() => setScope('this')} />
+                Só esta parcela
+              </label>
+              <label>
+                <input
+                  type="radio" name="scope" checked={scope === 'following'}
+                  disabled={!siblings} onChange={() => setScope('following')}
+                />
+                Esta e as próximas{siblings ? ` (${targetsFor('following').length})` : ''}
+              </label>
+              <label>
+                <input
+                  type="radio" name="scope" checked={scope === 'all'}
+                  disabled={!siblings} onChange={() => setScope('all')}
+                />
+                Todas{siblings ? ` (${targetsFor('all').length})` : ''}
+              </label>
+            </div>
+            {scope !== 'this' && (
+              <p className="category-status neutral" style={{ marginTop: 8 }}>
+                O valor é o de cada parcela. Se mudar a data, as outras parcelas acompanham mês a mês.
+                Só o que você alterar é aplicado.
+              </p>
+            )}
+          </div>
         )}
 
         {accounts.length > 0 && (
@@ -229,7 +318,7 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
               exit={{ opacity: 0 }}
               transition={{ duration: 0.12 }}
             >
-              Excluir lançamento
+              {scopeTargets.length > 1 ? `Excluir ${scopeTargets.length} parcelas` : 'Excluir lançamento'}
             </motion.button>
           ) : (
             <motion.div
@@ -240,13 +329,17 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
               exit={{ opacity: 0, height: 0 }}
               transition={{ duration: 0.18, ease: 'easeOut' }}
             >
-              <p>Excluir este lançamento? Não dá pra desfazer.</p>
+              <p>
+                {scopeTargets.length > 1
+                  ? `Excluir ${scopeTargets.length} parcelas? Não dá pra desfazer.`
+                  : 'Excluir este lançamento? Não dá pra desfazer.'}
+              </p>
               <div className="confirm-delete-actions">
                 <button type="button" className="secondary-btn" onClick={() => setConfirmingDelete(false)}>
                   Cancelar
                 </button>
                 <button type="button" className="danger-btn" onClick={handleDelete} disabled={deleting}>
-                  {deleting ? 'Excluindo...' : 'Sim, excluir'}
+                  {deleting ? 'Excluindo...' : scopeTargets.length > 1 ? `Sim, excluir ${scopeTargets.length}` : 'Sim, excluir'}
                 </button>
               </div>
             </motion.div>

@@ -80,3 +80,15 @@ export function monthYearLabel(dateStr) {
 export function isFutureDate(dateStr) {
   return dateStr > todayDateString()
 }
+
+// Soma (em reais) das parcelas que caem em cada mês, a partir das transações.
+// Devolve { 'YYYY-MM-01': total }. Só conta parcelas (installment_group_id).
+export function installmentTotalsByMonth(transactions) {
+  const totals = {}
+  transactions.forEach((t) => {
+    if (!t.installment_group_id) return
+    const key = `${t.date.slice(0, 7)}-01`
+    totals[key] = (totals[key] ?? 0) + Math.abs(Number(t.amount))
+  })
+  return totals
+}

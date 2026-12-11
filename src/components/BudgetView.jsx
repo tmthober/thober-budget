@@ -11,6 +11,7 @@ import { fetchOverspendMoves, summarizeOverspendMoves } from '../lib/overspendHi
 import { useToast } from '../lib/ToastContext'
 import OverspendWarning from './OverspendWarning'
 import { planAutoAssign, applyAutoAssign } from '../lib/autoAssign'
+import { installmentTotalsByMonth } from '../lib/installments'
 
 const HISTORY_WINDOW_MONTHS = 3
 
@@ -98,6 +99,11 @@ export default function BudgetView({ refreshKey }) {
   const effectiveTransactions = withCardPaymentActivity(transactions, accounts, transfers, categories)
   const summaries = computeCategorySummaries(categories, budgetEntries, effectiveTransactions, monthKey)
   const toBeBudgeted = computeToBeBudgeted(categories, budgetEntries, accounts, transactions, transfers, monthKey)
+  // Parcelas do cartão já comprometidas neste mês e no seguinte.
+  const installmentTotals = installmentTotalsByMonth(transactions)
+  const installmentsThisMonth = installmentTotals[monthKey] ?? 0
+  const nextMonthKey = toMonthKey(addMonths(month, 1))
+  const installmentsNextMonth = installmentTotals[nextMonthKey] ?? 0
 
   if (overspendTarget) {
     return (
@@ -468,6 +474,12 @@ export default function BudgetView({ refreshKey }) {
             ? `Restam ${formatCurrency(totalRemaining)} orçados`
             : `${formatCurrency(Math.abs(totalRemaining))} acima do orçado`}
         </p>
+        {(installmentsThisMonth > 0 || installmentsNextMonth > 0) && (
+          <p className="month-summary-installments">
+            💳 Parcelas já comprometidas: {formatCurrency(installmentsThisMonth)} neste mês
+            {installmentsNextMonth > 0 && ` · ${formatCurrency(installmentsNextMonth)} no mês seguinte`}
+          </p>
+        )}
         {totalMissingTargets > 0 && (
           <p className="month-summary-targets">
             Faltam {formatCurrency(totalMissingTargets)} para cumprir as metas do mês
