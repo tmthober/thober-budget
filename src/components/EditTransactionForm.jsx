@@ -153,6 +153,13 @@ export default function EditTransactionForm({ transaction, onBack, onSaved, onDe
       )}
 
       <form className="form-screen" onSubmit={handleSubmit}>
+        {transaction.installment_total > 1 && (
+          <p className="category-status neutral">
+            Parcela <strong>{transaction.installment_number}/{transaction.installment_total}</strong> de uma
+            compra parcelada. Alterações aqui valem só para esta parcela.
+          </p>
+        )}
+
         {accounts.length > 0 && (
           <div className="form-field">
             <label htmlFor="edit-account">Conta</label>

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { supabase } from '../supabaseClient'
 import { formatCurrency } from '../lib/budget'
+import { isFutureDate } from '../lib/installments'
 import { transactionsToCsv, downloadCsv } from '../lib/csv'
 import EditTransactionForm from './EditTransactionForm'
 import TransactionFilters, { resolveFilterRange, defaultCustomDate } from './TransactionFilters'
@@ -194,7 +195,13 @@ export default function TransactionsView({ refreshKey }) {
           return (
             <button className="tx-row" key={tx.id} onClick={() => setEditingTx(tx)}>
               <div>
-                <p className="name">{title}</p>
+                <p className="name">
+                  {title}
+                  {tx.installment_total > 1 && (
+                    <span className="tx-pill">{tx.installment_number}/{tx.installment_total}</span>
+                  )}
+                  {isFutureDate(tx.date) && <span className="tx-pill future">futura</span>}
+                </p>
                 <p className="meta">
                   {new Date(tx.date + 'T00:00:00').toLocaleDateString('pt-BR')}
                   {accountName && ` · ${accountName}`}

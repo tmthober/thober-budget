@@ -28,7 +28,8 @@ export function transactionsToCsv(transactions, categoriesById, groupsById, acco
       group?.name ?? '',
       cat?.name ?? (t.category_id ? 'Categoria removida' : ''),
       formatAmountForCsv(t.amount),
-      t.note ?? '',
+      [t.note, t.installment_total > 1 ? `(${t.installment_number}/${t.installment_total})` : '']
+        .filter(Boolean).join(' '),
     ].map(escapeCsvField).join(';')
   })
   return [header.join(';'), ...rows].join('\n')

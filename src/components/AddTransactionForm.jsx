@@ -6,7 +6,10 @@ import CategoryStatus from './CategoryStatus'
 import AccountStatus from './AccountStatus'
 import CurrencyInput, { centsToAmount } from './CurrencyInput'
 import OverspendWarning from './OverspendWarning'
-import { monthKeyFromDateString } from '../lib/budget'
+import { monthKeyFromDateString, formatCurrency } from '../lib/budget'
+import {
+  MAX_INSTALLMENTS, splitInstallments, addMonthsToDateString, buildInstallmentRows, monthYearLabel,
+} from '../lib/installments'
 import { checkOverspend } from '../lib/overspend'
 import { useToast } from '../lib/ToastContext'
 
@@ -22,6 +25,7 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
   const [amountCents, setAmountCents] = useState(0)
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10))
   const [note, setNote] = useState('')
+  const [installments, setInstallments] = useState(1)
   const [error, setError] = useState('')
   const [saving, setSaving] = useState(false)
   const [overspendInfo, setOverspendInfo] = useState(null)
@@ -49,6 +53,10 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
   // Entrada e gasto de caixinha ficam fora do orçamento: sem categoria.
   const needsCategory = kind === 'expense' && selectedAccount?.type !== 'tracking'
   const pickableCategories = categories.filter((c) => !c.is_income && !c.is_card_payment)
+  // Parcelamento só existe para gasto no cartão de crédito.
+  const canInstall = kind === 'expense' && selectedAccount?.type === 'credit_card'
+  const installmentCount = canInstall ? installments : 1
+  const installmentParts = installmentCount > 1 ? splitInstallments(amountCents, installmentCount) : []
 
   function changeKind(next) {
     setKind(next)
@@ -69,15 +77,28 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
       setError('Informe um valor maior que zero.')
       return
     }
+    if (installmentCount > 1 && amountCents < installmentCount) {
+      setError('O valor é pequeno demais para essa quantidade de parcelas.')
+      return
+    }
     setSaving(true)
-    const { error: insertError } = await supabase.from('transactions').insert({
+    const baseRow = {
       kind,
       category_id: needsCategory ? categoryId : null,
-      amount: centsToAmount(amountCents),
-      date,
       note: note || null,
       ...(accountId ? { account_id: accountId } : {}),
-    })
+    }
+    const rows = installmentCount > 1
+      ? buildInstallmentRows({
+          base: baseRow,
+          totalCents: amountCents,
+          n: installmentCount,
+          dateStr: date,
+          centsToAmount,
+        })
+      : [{ ...baseRow, amount: centsToAmount(amountCents), date }]
+    // Um único insert: ou todas as parcelas entram, ou nenhuma.
+    const { error: insertError } = await supabase.from('transactions').insert(rows)
     setSaving(false)
     if (insertError) {
       setError('Não foi possível salvar. Tente novamente.')
@@ -87,6 +108,7 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
     const savedCategoryId = categoryId
     const monthKey = monthKeyFromDateString(date)
     setAmountCents(0)
+    setInstallments(1)
     setBalanceRefresh((n) => n + 1)
     setNote('')
 
@@ -101,7 +123,7 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
     if (overspend) {
       setOverspendInfo(overspend)
     } else {
-      showToast('Lançamento salvo')
+      showToast(installmentCount > 1 ? `Compra parcelada salva (${installmentCount}×)` : 'Lançamento salvo')
       onSaved()
     }
   }
@@ -180,6 +202,34 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
         <CurrencyInput id="amount" cents={amountCents} onChange={setAmountCents} />
       </div>
 
+      {canInstall && (
+        <div className="form-field">
+          <label htmlFor="installments">Parcelas</label>
+          <select
+            id="installments"
+            value={installments}
+            onChange={(e) => setInstallments(Number(e.target.value))}
+          >
+            <option value={1}>À vista (1×)</option>
+            {Array.from({ length: MAX_INSTALLMENTS - 1 }, (_, i) => i + 2).map((n) => (
+              <option key={n} value={n}>{n}×</option>
+            ))}
+          </select>
+          {installmentCount > 1 && amountCents > 0 && (
+            <p className="category-status neutral">
+              O valor acima é o total da compra.{' '}
+              <strong>
+                {installmentParts[0] === installmentParts[installmentCount - 1]
+                  ? `${installmentCount}× de ${formatCurrency(installmentParts[0] / 100)}`
+                  : `1ª de ${formatCurrency(installmentParts[0] / 100)} + ${installmentCount - 1}× de ${formatCurrency(installmentParts[1] / 100)}`}
+              </strong>
+              {' '}· última parcela em {monthYearLabel(addMonthsToDateString(date, installmentCount - 1))}.
+              Cada parcela entra no orçamento do mês em que cai.
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="form-field">
         <label htmlFor="date">Data</label>
         <input id="date" type="date" value={date} onChange={(e) => setDate(e.target.value)} />
@@ -199,7 +249,7 @@ export default function AddTransactionForm({ onSaved, onCancel }) {
         whileTap={{ scale: 0.97 }}
         transition={{ duration: 0.1 }}
       >
-        {saving ? 'Salvando...' : kind === 'income' ? 'Salvar entrada' : 'Salvar lançamento'}
+        {saving ? 'Salvando...' : kind === 'income' ? 'Salvar entrada' : installmentCount > 1 ? `Salvar em ${installmentCount}×` : 'Salvar lançamento'}
       </motion.button>
 
       <button

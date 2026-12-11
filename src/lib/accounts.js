@@ -8,6 +8,7 @@
 // Toda a aritmética é feita em centavos (inteiros) para evitar erro de float.
 
 import { supabase } from '../supabaseClient'
+import { todayDateString } from './installments'
 
 export const ACCOUNT_TYPE_LABELS = {
   checking: 'Conta corrente',
@@ -24,7 +25,7 @@ async function fetchAllTransactions() {
   for (;;) {
     const { data, error } = await supabase
       .from('transactions')
-      .select('id, category_id, account_id, amount, kind, date, note')
+      .select('id, category_id, account_id, amount, kind, date, note, installment_group_id, installment_number, installment_total')
       .order('id')
       .range(from, from + pageSize - 1)
     if (error) throw error
@@ -61,8 +62,12 @@ export function computeBalances({ accounts, transactions, transfers }) {
   const cents = {}
   accounts.forEach((acc) => { cents[acc.id] = toCents(acc.starting_balance) })
 
+  // Parcelas de meses futuros ainda não pesam no saldo (a fatura atual só traz
+  // a parcela do mês). Elas passam a contar quando a data chega.
+  const today = todayDateString()
   transactions.forEach((t) => {
     if (cents[t.account_id] === undefined) return
+    if (t.installment_group_id && t.date > today) return
     const v = toCents(t.amount)
     cents[t.account_id] += t.kind === 'income' ? v : -v
   })
